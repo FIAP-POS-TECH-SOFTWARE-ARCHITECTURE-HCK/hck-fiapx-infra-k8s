@@ -1,0 +1,27 @@
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+terraform.tfvars
+*.auto.tfvars
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraform.lock.hcl.backup
+
+# Kubeconfig e credenciais locais
+kubeconfig*
+*.pem
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDEs
+/.idea
+.vscode/*
+!.vscode/extensions.json
