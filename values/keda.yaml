@@ -1,0 +1,17 @@
+# KEDA sem IRSA (o Academy não deixa criar roles): o operator usa a credencial da
+# LabRole pelo IMDS do node (launch template com hop limit 2). Os ScaledObjects
+# usam um TriggerAuthentication com podIdentity.provider aws e sem roleArn, que
+# faz o scaler usar a identidade do próprio operator.
+podIdentity:
+  aws:
+    irsa:
+      enabled: false
+resources:
+  operator:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+  metricServer:
+    requests:
+      cpu: 50m
+      memory: 64Mi

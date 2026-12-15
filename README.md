@@ -2,6 +2,147 @@
 
 VPC, EKS, ECR, S3, SNS/SQS, API Gateway e add-ons do cluster do FIAP X (Terraform).
 
+Sobe, em qualquer conta do AWS Academy, tudo o que os serviços precisam para rodar. Nenhum id de conta fica no repositório: a conta é descoberta pela credencial (`sts`) em tempo de execução.
+
+## O que sobe
+
+| Arquivo | Recursos |
+|---|---|
+| `network.tf` | VPC `hck-fiapx-vpc` com 2 subnets públicas em 2 AZs (sem NAT, para economizar no Lab) |
+| `eks.tf` | cluster `hck-fiapx-eks` (Kubernetes 1.35) e node group `hck-fiapx-nodes-*` (`t3.large`, 2 a 5 nodes, IMDSv2 com hop limit 2) |
+| `ecr.tf` | `hck-fiapx-{auth-service,video-service,processor,notification-service,web}`, scan on push, 20 imagens por repositório |
+| `namespaces.tf` | `homolog`, `prod`, `plataforma` (add-ons) e `monitoramento` |
+| `s3.tf` | por ambiente, `hck-fiapx-videos-<env>-<conta>`: bloqueio público, SSE-S3, CORS, `uploads/` 2 dias, `zips/` 7 dias, notificação `ObjectCreated` de `uploads/` |
+| `mensageria.tf` | por ambiente, tópicos `hck-fiapx-uploads-<env>` e `hck-fiapx-eventos-<env>`, 4 filas com DLQ, assinaturas raw e `FilterPolicy` |
+| `ssm.tf` | por ambiente, `/fiapx/<env>/{s3-bucket-videos,sns-eventos-arn,sqs-*-url}`, lidos pelos CDs dos serviços |
+| `addons.tf` | metrics-server, ingress-nginx (NLB interno), kube-prometheus-stack, KEDA, cluster-autoscaler, SSM `/fiapx/ingress-nlb-listener-arn` e `/fiapx/grafana-admin-password` |
+| `mailpit.tf` | Mailpit `hck-fiapx-mailpit` em `homolog` e `prod` (SMTP 1025, interface 8025) |
+| `outputs.tf` | `vpc_id`, `vpc_cidr_block`, `public_subnet_ids` e `cluster_security_group_id`, lidos pelo `hck-fiapx-infra-db` no remote state |
+
+Os nomes seguem o contrato em `contratos/` do `hck-fiapx-video-service`. Os pods (KEDA, cluster-autoscaler, serviços) usam a credencial da `LabRole` pelo IMDS do node: o Academy não deixa criar roles, então não há IRSA.
+
+> **ingress-nginx:** o projeto foi aposentado em março de 2026 e não recebe mais correções. A última versão (chart 4.15.1) suporta até o Kubernetes 1.35, e é por isso que o cluster está na 1.35 (suporte padrão do EKS até março de 2027).
+
+## Ordem de subida
+
+1. `hck-fiapx-infra-k8s` (este repositório);
+2. `hck-fiapx-infra-db` (RDS, Redis, DynamoDB), que usa a VPC daqui;
+3. os serviços, cujos CDs leem os SSM `/fiapx/<env>/...`.
+
+Numa conta nova, `hck-fiapx-infra-db/scripts/subir-tudo.sh` faz essa sequência.
+
+## Como aplicar
+
+**Pelo CD** (`.github/workflows/cd.yml`): roda em push na `main` e por `workflow_dispatch`, só quando a variável da organização `AWS_HABILITADO` vale `true`. Antes, rode o `aws-refresh` (seção [Credenciais AWS](#credenciais-aws)).
+
+```bash
+gh workflow run cd.yml --ref develop -f ref=develop
+```
+
+O CD calcula o bucket de state pela conta, cria esse bucket se ele não existir, aplica primeiro o cluster e os nodes (`-target=aws_eks_node_group.main`, porque os providers kubernetes e helm precisam do cluster de pé) e depois o resto, e termina com `test/verificar-upload.sh homolog`.
+
+**Localmente** (AWS CLI v2, Terraform >= 1.11, credencial do Lab no perfil `default`):
+
+```bash
+bash scripts/garantir-bucket-state.sh "$(bash scripts/backend.sh)"
+terraform init -backend-config="$(bash scripts/backend.sh)"
+terraform apply -target=aws_eks_node_group.main
+terraform apply
+aws eks update-kubeconfig --region us-east-1 --name hck-fiapx-eks
+```
+
+O state fica em `s3://hck-fiapx-tfstate-<conta>/fiapx/infra-k8s.tfstate`, com lock nativo do S3 (`use_lockfile`).
+
+## Custo aproximado
+
+Preços on-demand em `us-east-1`, por hora, com o Lab ligado:
+
+| Item | US$/h |
+|---|---|
+| control plane do EKS | 0,10 |
+| 2 nodes `t3.large` | 0,17 |
+| NLB interno do ingress | 0,02 |
+| IPs públicos, discos, S3, SNS, SQS e SSM em uso de teste | ~0,02 |
+| **Total com 2 nodes** | **~0,31** |
+
+Cada node a mais que o cluster-autoscaler sobe custa cerca de US$ 0,09/h (até 5 nodes, ~US$ 0,56/h). Desligar o Lab para as instâncias dos nodes; o control plane do EKS continua cobrando enquanto o cluster existir.
+
+## Como derrubar
+
+```bash
+terraform destroy
+```
+
+Os buckets de vídeos (`force_destroy`) e os repositórios ECR (`force_delete`) são esvaziados pelo próprio destroy. Antes, remova os serviços do cluster (`kubectl delete namespace homolog prod`, ou o destroy deles), para que nada fique preso aos nodes. Se o destroy da VPC falhar por dependência, é o NLB do ingress ainda sendo apagado pelo EKS: espere um ou dois minutos e rode `terraform destroy` de novo. O bucket de state não é apagado.
+
+## Acessos
+
+**Grafana** (usuário `admin`, senha no SSM):
+
+```bash
+aws ssm get-parameter --name /fiapx/grafana-admin-password --with-decryption --query Parameter.Value --output text
+kubectl port-forward svc/kube-prometheus-stack-grafana 3005:80 -n monitoramento
+# http://localhost:3005
+```
+
+**Mailpit** (caixa de e-mail de teste de cada ambiente; sem persistência):
+
+```bash
+kubectl port-forward svc/hck-fiapx-mailpit 8025:8025 -n homolog
+# http://localhost:8025
+```
+
+Os serviços enviam para `hck-fiapx-mailpit:1025` no próprio namespace.
+
+## Autoscaling pela fila (KEDA)
+
+O processor escala pela fila `hck-fiapx-processamento-<env>`, de 0 (homolog) ou 1 (prod) até 10 pods, e o cluster-autoscaler sobe nodes até `eks_max_size` quando os pods não cabem. O scaler lê a fila com a credencial do operator do KEDA (`podIdentity.provider: aws` sem `roleArn`):
+
+```yaml
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: hck-fiapx-processor-aws
+spec:
+  podIdentity:
+    provider: aws
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: hck-fiapx-processor
+spec:
+  scaleTargetRef:
+    name: hck-fiapx-processor
+  minReplicaCount: 0        # 1 em prod
+  maxReplicaCount: 10
+  cooldownPeriod: 120
+  triggers:
+    - type: aws-sqs-queue
+      authenticationRef:
+        name: hck-fiapx-processor-aws
+      metadata:
+        queueURL: <SSM /fiapx/<env>/sqs-processamento-url>
+        queueLength: "1"
+        awsRegion: us-east-1
+```
+
+Se o operator não conseguir ler a fila sem IRSA (`AccessDenied` ou `NoCredentialProviders` em `kubectl logs -n plataforma deploy/keda-operator`), o fallback é `identityOwner: operator` na trigger (descontinuado, mas ainda aceito na 2.x) ou HPA por CPU no processor.
+
+## Testes
+
+| Comando | O que confere | Precisa de |
+|---|---|---|
+| `terraform init -backend=false && terraform test` | nomes do contrato, filas, filtros, policies, SSM, add-ons e node group, com providers falsos | nada (sem AWS) |
+| `bash scripts/test/*.test.sh` | `backend.sh`, guard do bucket de state, assinatura do POST pré-assinado, `aws-refresh`, values do Helm (`helm template`) e manifestos de teste (`kubeconform`) | `helm`, `kubeconform` e rede para os charts e schemas |
+| `bash test/verificar-upload.sh homolog` | upload por POST pré-assinado → filas, evento de exemplo → filas filtradas, CORS | ambiente aplicado |
+| `bash test/verificar-keda.sh homolog` | mensagens na fila → réplicas → volta a 0 | cluster com KEDA |
+| `MENSAGENS=15 CPU_POR_POD=1 REPLICAS_MINIMAS=3 NODES_MINIMOS=3 bash test/verificar-keda.sh homolog` | pods pendentes → cluster-autoscaler sobe nodes | cluster com KEDA e autoscaler |
+
+`verificar-upload.sh` também roda contra o MiniStack (`AWS_ENDPOINT_URL=http://localhost:4566`). Os dois `verificar-*` usam as filas reais: rode-os logo depois do apply, antes de os serviços estarem consumindo.
+
+No PR, o CI roda os jobs `terraform` (fmt, validate, test e, com `AWS_HABILITADO`, um plan best effort) e `scripts`.
+
 ## Credenciais AWS
 
 O Learner Lab troca as credenciais a cada sessão. Os workflows de **todos** os repositórios da organização leem as mesmas três credenciais, que ficam como secrets **da organização**:

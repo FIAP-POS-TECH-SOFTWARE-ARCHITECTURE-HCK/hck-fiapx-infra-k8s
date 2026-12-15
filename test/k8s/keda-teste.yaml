@@ -1,0 +1,59 @@
+# Carga de teste do KEDA (aplicada e removida por test/verificar-keda.sh).
+# __FILA_URL__, __REGIAO__ e __CPU__ são trocados pelo script.
+#
+# Mesmo padrão que o processor usa: TriggerAuthentication com podIdentity aws e
+# sem roleArn = o scaler lê a fila com a credencial do operator do KEDA (LabRole
+# pelo IMDS do node).
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: hck-fiapx-keda-teste-aws
+spec:
+  podIdentity:
+    provider: aws
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hck-fiapx-keda-teste
+  labels:
+    app.kubernetes.io/name: hck-fiapx-keda-teste
+spec:
+  replicas: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hck-fiapx-keda-teste
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: hck-fiapx-keda-teste
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: sleep
+          image: busybox:1.37
+          command: ["sleep", "3600"]
+          resources:
+            requests:
+              cpu: "__CPU__"
+              memory: 16Mi
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: hck-fiapx-keda-teste
+spec:
+  scaleTargetRef:
+    name: hck-fiapx-keda-teste
+  minReplicaCount: 0
+  maxReplicaCount: 10
+  pollingInterval: 5
+  cooldownPeriod: 30
+  triggers:
+    - type: aws-sqs-queue
+      authenticationRef:
+        name: hck-fiapx-keda-teste-aws
+      metadata:
+        queueURL: "__FILA_URL__"
+        queueLength: "1"
+        awsRegion: "__REGIAO__"
