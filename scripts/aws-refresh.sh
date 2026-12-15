@@ -34,7 +34,8 @@ fi
 ler_bloco_aws || exit 2
 
 # 3. Escopo do gh
-if ! gh auth status 2>&1 | grep -q "admin:org"; then
+# here-string em vez de pipe: com pipefail, grep -q no pipe pode dar falso negativo (SC2337)
+if ! grep -q "admin:org" <<<"$(gh auth status 2>&1)"; then
   erro "o token do gh não tem o escopo admin:org. Rode: gh auth refresh -h github.com -s admin:org"
   exit 3
 fi
@@ -53,11 +54,14 @@ info "Credenciais válidas para a conta $CONTA."
 CONTA_ANTERIOR="$(gh variable get AWS_ACCOUNT_ID --org "$ORG" 2>/dev/null | tr -d '\r[:space:]' || true)"
 
 # 6. ~/.aws/credentials e região (aws configure set preserva os outros perfis)
-aws configure set aws_access_key_id "$AK" --profile default \
+if ! { aws configure set aws_access_key_id "$AK" --profile default \
   && aws configure set aws_secret_access_key "$SK" --profile default \
   && aws configure set aws_session_token "$ST" --profile default \
-  && aws configure set region "$REGIAO" --profile default \
-  || { erro "falha ao gravar ~/.aws/credentials"; exit 6; }
+  && aws configure set region "$REGIAO" --profile default; }; then
+  erro "falha ao gravar ~/.aws/credentials"
+  exit 6
+fi
+# shellcheck disable=SC2088 # o til é texto da mensagem, não caminho
 info "~/.aws/credentials atualizado (perfil default, região $REGIAO)."
 
 # 7. Secrets da organização (valor pelo stdin para não aparecer na lista de processos)

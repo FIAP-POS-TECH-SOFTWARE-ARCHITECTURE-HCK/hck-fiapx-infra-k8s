@@ -1,0 +1,58 @@
+name: CD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag ou commit a aplicar"
+        required: true
+        default: main
+
+concurrency:
+  group: cd-infra-k8s
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    # Só roda com a AWS habilitada na org (variável AWS_HABILITADO).
+    if: vars.AWS_HABILITADO == 'true'
+    runs-on: ubuntu-latest
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      AWS_REGION: us-east-1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.15.9"
+          terraform_wrapper: false
+
+      # A conta vem da credencial (sts): nenhum id de conta no repo.
+      - name: Backend do state
+        id: backend
+        run: echo "config=$(bash scripts/backend.sh)" >> "$GITHUB_OUTPUT"
+      - name: Garante o bucket do state (conta nova do Lab)
+        env:
+          BACKEND: ${{ steps.backend.outputs.config }}
+        run: bash scripts/garantir-bucket-state.sh "$BACKEND"
+      - name: Init
+        env:
+          BACKEND: ${{ steps.backend.outputs.config }}
+        run: terraform init -input=false -backend-config="$BACKEND"
+
+      # Etapa 1: rede, cluster e nodes antes do resto. Os providers kubernetes e helm
+      # precisam do cluster de pé; com o state vazio (conta nova), o apply completo
+      # falharia. Sem mudanças quando o cluster já existe.
+      - name: Apply do cluster (etapa 1)
+        run: terraform apply -auto-approve -input=false -target=aws_eks_node_group.main
+      - name: Apply completo (etapa 2)
+        run: terraform apply -auto-approve -input=false
+
+      - name: Teste de aceite (homolog)
+        run: bash test/verificar-upload.sh homolog

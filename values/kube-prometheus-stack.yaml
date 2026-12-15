@@ -1,0 +1,27 @@
+# Prometheus + Grafana + Alertmanager dentro do cluster. A senha do Grafana vem do
+# Terraform (set_sensitive), gerada e guardada no SSM /fiapx/grafana-admin-password.
+prometheus:
+  prometheusSpec:
+    retention: 3d
+    # Pega ServiceMonitor, PodMonitor e PrometheusRule de qualquer release/namespace
+    # (os serviços trazem os seus nos próprios manifestos).
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    resources:
+      requests:
+        cpu: 200m
+        memory: 512Mi
+
+grafana:
+  # Acesso por kubectl port-forward (sem Ingress).
+  service:
+    type: ClusterIP
+  defaultDashboardsTimezone: browser
+
+alertmanager:
+  alertmanagerSpec:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi

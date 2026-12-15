@@ -1,0 +1,17 @@
+# Sobe nodes quando há pods Pending (ex.: KEDA escalando o processor) e desce quando
+# sobra capacidade. Credencial da LabRole pelo IMDS do node, como o KEDA.
+cloudProvider: aws
+awsRegion: us-east-1
+autoDiscovery:
+  clusterName: hck-fiapx-eks
+image:
+  # Mesma linha do Kubernetes do cluster (1.35).
+  tag: v1.35.3
+extraArgs:
+  balance-similar-node-groups: true
+  expander: least-waste
+  scale-down-unneeded-time: 5m
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi

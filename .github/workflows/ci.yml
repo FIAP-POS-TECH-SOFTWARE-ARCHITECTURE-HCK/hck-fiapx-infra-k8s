@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.15.9"
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive -diff
+      # validate não precisa de AWS: o backend fica desligado.
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
+      # Plan com providers falsos: confere nomes do contrato e configurações críticas sem AWS.
+      - run: terraform test
+
+      # Plan só quando a AWS estiver habilitada na org (variável AWS_HABILITADO).
+      # Best effort: a sessão do Academy expira, então falha de credencial vira aviso;
+      # fmt e validate continuam obrigatórios.
+      - name: Plan (best effort)
+        if: vars.AWS_HABILITADO == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+          AWS_REGION: us-east-1
+        run: |
+          rm -rf .terraform
+          if ! backend="$(bash scripts/backend.sh)"; then
+            echo "::warning::plan pulado: credencial AWS inválida ou expirada"
+            exit 0
+          fi
+          if ! terraform init -input=false -backend-config="$backend" \
+            || ! terraform plan -input=false -no-color -lock=false | tee plan.txt; then
+            echo "::warning::plan falhou (credencial expirada ou bucket de state ainda não criado); fmt e validate seguem obrigatórios"
+            exit 0
+          fi
+          resumo="$(grep -E '^(Plan:|No changes\.)' plan.txt || true)"
+          echo "### terraform plan" >> "$GITHUB_STEP_SUMMARY"
+          echo "${resumo:-sem linha Plan:}" >> "$GITHUB_STEP_SUMMARY"
+          # Mudança em recurso já aplicado não deve destruir nada sem justificativa no PR.
+          if grep -qE '^Plan: .* [1-9][0-9]* to destroy' plan.txt; then
+            echo "::warning::o plan destrói ou substitui recursos: justifique no PR ($resumo)"
+          fi
+
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # helm já vem no runner; kubeconform valida os manifestos de teste.
+      - name: Instala kubeconform
+        run: curl -sSfL https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz | sudo tar xz -C /usr/local/bin kubeconform
+      - name: Testes dos scripts
+        run: |
+          set -e
+          for teste in scripts/test/*.test.sh; do
+            echo "== $teste"
+            bash "$teste"
+          done
+      - name: shellcheck
+        run: |
+          mapfile -t arquivos < <(git ls-files '*.sh')
+          shellcheck -x --source-path=SCRIPTDIR "${arquivos[@]}"
