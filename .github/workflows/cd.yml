@@ -9,6 +9,11 @@ on:
         description: "Branch, tag ou commit a aplicar"
         required: true
         default: main
+      acao:
+        description: "apply cria/atualiza; destroy derruba tudo deste repositório (rode antes o destroy do infra-db)"
+        type: choice
+        options: [apply, destroy]
+        default: apply
 
 concurrency:
   group: cd-infra-k8s
@@ -24,6 +29,8 @@ jobs:
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
       AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
       AWS_REGION: us-east-1
+      # push na main não tem inputs: vale apply.
+      ACAO: ${{ inputs.acao || 'apply' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,6 +45,7 @@ jobs:
         id: backend
         run: echo "config=$(bash scripts/backend.sh)" >> "$GITHUB_OUTPUT"
       - name: Garante o bucket do state (conta nova do Lab)
+        if: env.ACAO == 'apply'
         env:
           BACKEND: ${{ steps.backend.outputs.config }}
         run: bash scripts/garantir-bucket-state.sh "$BACKEND"
@@ -50,9 +58,23 @@ jobs:
       # precisam do cluster de pé; com o state vazio (conta nova), o apply completo
       # falharia. Sem mudanças quando o cluster já existe.
       - name: Apply do cluster (etapa 1)
+        if: env.ACAO == 'apply'
         run: terraform apply -auto-approve -input=false -target=aws_eks_node_group.main
       - name: Apply completo (etapa 2)
+        if: env.ACAO == 'apply'
         run: terraform apply -auto-approve -input=false
 
       - name: Teste de aceite (homolog)
+        if: env.ACAO == 'apply'
         run: bash test/verificar-upload.sh homolog
+
+      # A VPC só sai depois que o EKS apaga o NLB do ingress (alguns minutos depois do
+      # helm uninstall): se a primeira tentativa esbarrar nisso, espera e tenta de novo.
+      - name: Destroy
+        if: env.ACAO == 'destroy'
+        run: |
+          if ! terraform destroy -auto-approve -input=false; then
+            echo "::warning::destroy incompleto (NLB do ingress ainda sendo apagado?): nova tentativa em 2 min"
+            sleep 120
+            terraform destroy -auto-approve -input=false
+          fi

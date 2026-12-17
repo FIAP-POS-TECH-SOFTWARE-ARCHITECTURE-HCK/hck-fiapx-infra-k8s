@@ -69,6 +69,14 @@ Cada node a mais que o cluster-autoscaler sobe custa cerca de US$ 0,09/h (até 5
 
 ## Como derrubar
 
+Pelo CD, depois do destroy do `hck-fiapx-infra-db` (que vive nesta VPC):
+
+```bash
+gh workflow run cd.yml -R FIAP-POS-TECH-SOFTWARE-ARCHITECTURE-HCK/hck-fiapx-infra-k8s --ref main -f ref=main -f acao=destroy
+```
+
+Ou tudo de uma vez, na ordem certa: `hck-fiapx-infra-db/scripts/derrubar-tudo.sh`. Localmente:
+
 ```bash
 terraform destroy
 ```
