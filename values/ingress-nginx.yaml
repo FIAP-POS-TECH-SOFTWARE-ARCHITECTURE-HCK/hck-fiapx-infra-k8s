@@ -11,6 +11,17 @@ controller:
     annotations:
       service.beta.kubernetes.io/aws-load-balancer-type: nlb
       service.beta.kubernetes.io/aws-load-balancer-internal: "true"
+  config:
+    # O API Gateway manda o IP do cliente em X-Forwarded-For; o ingress só confia nele
+    # vindo da VPC (ENIs do VPC link), e repassa aos serviços (limite de login por IP).
+    use-forwarded-headers: "true"
+    compute-full-forwarded-for: "true"
+    proxy-real-ip-cidr: "10.0.0.0/16"
+    # Métricas dos serviços e o Mailpit nunca saem pelo gateway (Prometheus lê direto do
+    # Service; Mailpit só por port-forward). Sem isto, os dois cairiam no Ingress da web.
+    server-snippet: |
+      location = /metrics { return 404; }
+      location ^~ /mailpit { return 404; }
   resources:
     requests:
       cpu: 100m

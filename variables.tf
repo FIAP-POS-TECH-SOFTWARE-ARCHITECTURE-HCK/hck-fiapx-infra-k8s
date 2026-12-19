@@ -43,8 +43,8 @@ variable "eks_max_size" {
   }
 }
 
-# Origens que o CORS do bucket de vídeos aceita (upload direto do navegador por POST pré-assinado).
-# Começa em "*" e passa a ser a URL pública do API Gateway quando ele existir.
+# Origens que o CORS do bucket de vídeos aceita (upload direto do navegador por POST pré-assinado)
+# enquanto o gateway não gravou /fiapx/<env>/web-url; depois disso vale só a URL dele (s3.tf).
 variable "web_origens" {
   description = "Origens aceitas pelo CORS do bucket de vídeos, por ambiente"
   type        = map(list(string))

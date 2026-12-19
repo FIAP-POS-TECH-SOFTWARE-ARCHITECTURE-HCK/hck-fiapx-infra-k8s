@@ -48,6 +48,19 @@ else
   falha "ingress-nginx ${versao:-?}: Service ingress-nginx-controller LoadBalancer NLB interno" "$(head -c 600 <<<"${servico:-$saida}")"
 fi
 
+# 1b. ingress-nginx: IP real do cliente (o API Gateway manda X-Forwarded-For; sem isto o
+# limite de login por IP vira por e-mail); /metrics e /mailpit negados em qualquer host.
+configmap="$(documento ConfigMap ingress-nginx-controller <<<"$saida")"
+if grep -qE 'use-forwarded-headers: "true"' <<<"$configmap" \
+  && grep -qE 'compute-full-forwarded-for: "true"' <<<"$configmap" \
+  && grep -qE 'proxy-real-ip-cidr: "?10\.0\.0\.0/16"?' <<<"$configmap" \
+  && grep -qE 'location = /metrics \{ *return 404; *\}' <<<"$configmap" \
+  && grep -qE 'location \^~ /mailpit \{ *return 404; *\}' <<<"$configmap"; then
+  ok "ingress-nginx: forwarded headers da VPC, /metrics e /mailpit negados"
+else
+  falha "ingress-nginx: forwarded headers da VPC, /metrics e /mailpit negados" "$(head -c 600 <<<"${configmap:-sem ConfigMap}")"
+fi
+
 # 2. kube-prometheus-stack: retenção 3d e ServiceMonitors de qualquer release
 versao="$(versao_chart kube_prometheus_stack)"
 saida="$(renderizar https://prometheus-community.github.io/helm-charts kube-prometheus-stack kube-prometheus-stack monitoramento values/kube-prometheus-stack.yaml "$versao")"
