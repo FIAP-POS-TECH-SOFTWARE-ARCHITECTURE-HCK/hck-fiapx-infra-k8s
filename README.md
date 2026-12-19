@@ -12,12 +12,14 @@ Sobe, em qualquer conta do AWS Academy, tudo o que os serviços precisam para ro
 | `eks.tf` | cluster `hck-fiapx-eks` (Kubernetes 1.35) e node group `hck-fiapx-nodes-*` (`t3.large`, 2 a 5 nodes, IMDSv2 com hop limit 2) |
 | `ecr.tf` | `hck-fiapx-{auth-service,video-service,processor,notification-service,web}`, scan on push, 20 imagens por repositório |
 | `namespaces.tf` | `homolog`, `prod`, `plataforma` (add-ons) e `monitoramento` |
-| `s3.tf` | por ambiente, `hck-fiapx-videos-<env>-<conta>`: bloqueio público, SSE-S3, CORS, `uploads/` 2 dias, `zips/` 7 dias, notificação `ObjectCreated` de `uploads/` |
+| `s3.tf` | por ambiente, `hck-fiapx-videos-<env>-<conta>`: bloqueio público, SSE-S3, CORS (a URL do gateway, lida de `/fiapx/<env>/web-url`; antes de o gateway existir, `web_origens`), `uploads/` 2 dias, `zips/` 7 dias, notificação `ObjectCreated` de `uploads/` |
 | `mensageria.tf` | por ambiente, tópicos `hck-fiapx-uploads-<env>` e `hck-fiapx-eventos-<env>`, 4 filas com DLQ, assinaturas raw e `FilterPolicy` |
 | `ssm.tf` | por ambiente, `/fiapx/<env>/{s3-bucket-videos,sns-eventos-arn,sqs-*-url}`, lidos pelos CDs dos serviços |
-| `addons.tf` | metrics-server, ingress-nginx (NLB interno), kube-prometheus-stack, KEDA, cluster-autoscaler, SSM `/fiapx/ingress-nlb-listener-arn` e `/fiapx/grafana-admin-password` |
+| `addons.tf` | metrics-server, ingress-nginx (NLB interno; confia no `X-Forwarded-For` vindo da VPC e devolve 404 em `/metrics` e `/mailpit`), kube-prometheus-stack, KEDA, cluster-autoscaler, SSM `/fiapx/ingress-nlb-listener-arn` e `/fiapx/grafana-admin-password` |
 | `mailpit.tf` | Mailpit `hck-fiapx-mailpit` em `homolog` e `prod` (SMTP 1025, interface 8025) |
 | `outputs.tf` | `vpc_id`, `vpc_cidr_block`, `public_subnet_ids` e `cluster_security_group_id`, lidos pelo `hck-fiapx-infra-db` no remote state |
+
+O **API Gateway** fica em `gateway/`, um root module à parte (state `fiapx/gateway.tfstate`), descrito em [Gateway](#gateway).
 
 Os nomes seguem o contrato em `contratos/` do `hck-fiapx-video-service`. Os pods (KEDA, cluster-autoscaler, serviços) usam a credencial da `LabRole` pelo IMDS do node: o Academy não deixa criar roles, então não há IRSA.
 
@@ -27,7 +29,9 @@ Os nomes seguem o contrato em `contratos/` do `hck-fiapx-video-service`. Os pods
 
 1. `hck-fiapx-infra-k8s` (este repositório);
 2. `hck-fiapx-infra-db` (RDS, Redis, DynamoDB), que usa a VPC daqui;
-3. os serviços, cujos CDs leem os SSM `/fiapx/<env>/...`.
+3. o gateway só com as APIs e os SSM (`alvo=api`): o auth precisa do `jwt-issuer`, que depende do id da API;
+4. os serviços, cujos CDs leem os SSM `/fiapx/<env>/...`;
+5. o gateway completo (`alvo=completo`), que liga as rotas ao ingress e termina com o smoke.
 
 Numa conta nova, `hck-fiapx-infra-db/scripts/subir-tudo.sh` faz essa sequência.
 
@@ -53,6 +57,36 @@ aws eks update-kubeconfig --region us-east-1 --name hck-fiapx-eks
 
 O state fica em `s3://hck-fiapx-tfstate-<conta>/fiapx/infra-k8s.tfstate`, com lock nativo do S3 (`use_lockfile`).
 
+## Gateway
+
+`gateway/` cria, por ambiente, a HTTP API `hck-fiapx-api-<env>`. A URL padrão dela (`https://<id>.execute-api.us-east-1.amazonaws.com`) é a URL pública do ambiente:
+
+| Rota | Destino | Autenticação | Throttling |
+|---|---|---|---|
+| `ANY /api/auth/{proxy+}` | auth | pública | 50 rps / burst 100 |
+| `POST /api/auth/login`, `POST /api/auth/cadastro` | auth | pública | 5 rps / burst 10 |
+| `ANY /api/videos`, `ANY /api/videos/{proxy+}` | video | JWT authorizer | 50 rps / burst 100 |
+| `POST /api/videos` | video | JWT authorizer | 20 rps / burst 40 |
+| `$default` | web (páginas e `/bff/*`) | pública | 50 rps / burst 100 |
+
+- Tudo passa por um VPC link até o NLB interno do ingress-nginx, com o caminho intacto (os serviços usam o prefixo `/api`).
+- Homolog e prod dividem o mesmo ingress. Os Ingress de cada serviço têm host `<env>.fiapx.interno` (overlays de auth, video e web), e a API do ambiente manda esse `Host`.
+- O authorizer confere `iss` = `<URL>/api/auth` e `aud` = `fiapx-api`, buscando as chaves no próprio auth pela mesma URL. Se ele não funcionar no Lab, `authorizer_jwt = false` volta ao fallback: o gateway só roteia e o video-service valida o token.
+- O gateway grava `/fiapx/<env>/jwt-issuer` e `/fiapx/<env>/web-url`. O id da requisição vai em `x-gateway-request-id` (o `x-correlation-id` é dos serviços).
+- Access log em `/aws/apigateway/hck-fiapx-api-<env>` (7 dias), sem IP nem cabeçalhos.
+
+Pelo workflow `gateway.yml` (só com `AWS_HABILITADO`):
+
+```bash
+gh workflow run gateway.yml --ref develop -f ref=develop -f alvo=api       # só APIs e SSM
+gh workflow run gateway.yml --ref develop -f ref=develop -f alvo=completo  # tudo + smoke
+gh workflow run gateway.yml --ref main -f ref=main -f alvo=completo -f acao=destroy
+```
+
+Depois do apply, o workflow reaplica o CORS do bucket (root principal, `-target`) com a URL nova. No `alvo=completo`, ele roda `gateway/test/smoke.sh` nos ambientes do input `smoke` (padrão `homolog,prod`; deixe só os que têm serviços no ar).
+
+O smoke cria um usuário `smoke+<timestamp>@fiapx.local` e o apaga no fim. Ele confere o JWKS e o issuer, 401 sem token e com token de outra chave, 200 com token, 413 acima de 10 MB, 404 em `/metrics` e `/mailpit`, a página `/videos` da web e o login do BFF. Para rodar à mão: `bash gateway/test/smoke.sh homolog`.
+
 ## Custo aproximado
 
 Preços on-demand em `us-east-1`, por hora, com o Lab ligado:
@@ -69,7 +103,7 @@ Cada node a mais que o cluster-autoscaler sobe custa cerca de US$ 0,09/h (até 5
 
 ## Como derrubar
 
-Pelo CD, depois do destroy do `hck-fiapx-infra-db` (que vive nesta VPC):
+Pelo CD, depois do destroy do gateway (`gateway.yml` com `acao=destroy`) e do `hck-fiapx-infra-db` (que vive nesta VPC):
 
 ```bash
 gh workflow run cd.yml -R FIAP-POS-TECH-SOFTWARE-ARCHITECTURE-HCK/hck-fiapx-infra-k8s --ref main -f ref=main -f acao=destroy
@@ -142,14 +176,16 @@ Se o operator não conseguir ler a fila sem IRSA (`AccessDenied` ou `NoCredentia
 | Comando | O que confere | Precisa de |
 |---|---|---|
 | `terraform init -backend=false && terraform test` | nomes do contrato, filas, filtros, policies, SSM, add-ons e node group, com providers falsos | nada (sem AWS) |
-| `bash scripts/test/*.test.sh` | `backend.sh`, guard do bucket de state, assinatura do POST pré-assinado, `aws-refresh`, values do Helm (`helm template`) e manifestos de teste (`kubeconform`) | `helm`, `kubeconform` e rede para os charts e schemas |
+| `cd gateway && terraform init -backend=false && terraform test` | APIs, VPC link, rotas, authorizer (e o fallback), throttling, access log e SSM do gateway | nada (sem AWS) |
+| `bash scripts/test/*.test.sh` | `backend.sh`, guard do bucket de state, assinatura do POST pré-assinado, `aws-refresh`, values do Helm (`helm template`), manifestos de teste (`kubeconform`) e o smoke da borda contra uma borda falsa | `helm`, `kubeconform`, `node` e rede para os charts e schemas |
+| `bash gateway/test/smoke.sh homolog` | a borda pela URL pública | gateway completo e serviços no ar |
 | `bash test/verificar-upload.sh homolog` | upload por POST pré-assinado → filas, evento de exemplo → filas filtradas, CORS | ambiente aplicado |
 | `bash test/verificar-keda.sh homolog` | mensagens na fila → réplicas → volta a 0 | cluster com KEDA |
 | `MENSAGENS=15 CPU_POR_POD=1 REPLICAS_MINIMAS=3 NODES_MINIMOS=3 bash test/verificar-keda.sh homolog` | pods pendentes → cluster-autoscaler sobe nodes | cluster com KEDA e autoscaler |
 
 `verificar-upload.sh` também roda contra o MiniStack (`AWS_ENDPOINT_URL=http://localhost:4566`). Os dois `verificar-*` usam as filas reais: rode-os logo depois do apply, antes de os serviços estarem consumindo.
 
-No PR, o CI roda os jobs `terraform` (fmt, validate, test e, com `AWS_HABILITADO`, um plan best effort) e `scripts`.
+No PR, o CI roda os jobs `terraform` e `gateway` (fmt, validate, test e, com `AWS_HABILITADO`, um plan best effort) e `scripts`.
 
 ## Credenciais AWS
 

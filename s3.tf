@@ -30,13 +30,33 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "videos" {
   }
 }
 
+# URL pública de cada ambiente, gravada pelo gateway (gateway/ssm.tf). Este root roda antes
+# do gateway, então a leitura não pode falhar quando o parâmetro ainda não existe: por
+# caminho, sem recursão, e ausente → var.web_origens. O workflow do gateway reaplica o CORS
+# logo depois de gravar a URL.
+data "aws_ssm_parameters_by_path" "borda" {
+  for_each = toset(var.environments)
+
+  path      = "/fiapx/${each.key}"
+  recursive = false
+}
+
+locals {
+  # A URL não é segredo: nonsensitive para o plan mostrar a origem.
+  web_url = {
+    for env, p in data.aws_ssm_parameters_by_path.borda :
+    env => nonsensitive(zipmap(p.names, p.values))["/fiapx/${env}/web-url"]
+    if contains(p.names, "/fiapx/${env}/web-url")
+  }
+}
+
 resource "aws_s3_bucket_cors_configuration" "videos" {
   for_each = aws_s3_bucket.videos
 
   bucket = each.value.id
   cors_rule {
     allowed_methods = ["POST", "GET"]
-    allowed_origins = var.web_origens[each.key]
+    allowed_origins = contains(keys(local.web_url), each.key) ? [local.web_url[each.key]] : var.web_origens[each.key]
     allowed_headers = ["*"]
     expose_headers  = ["ETag"]
     max_age_seconds = 3000

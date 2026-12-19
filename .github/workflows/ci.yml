@@ -56,6 +56,46 @@ jobs:
             echo "::warning::o plan destrói ou substitui recursos: justifique no PR ($resumo)"
           fi
 
+  gateway:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: gateway
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.15.9"
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive -diff
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
+      - run: terraform test
+
+      # Best effort, como o plan do root principal: depende do state do infra-k8s e do
+      # SSM do listener, que só existem com a plataforma no ar.
+      - name: Plan (best effort)
+        if: vars.AWS_HABILITADO == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+          AWS_REGION: us-east-1
+        run: |
+          rm -rf .terraform
+          if ! backend="$(bash ../scripts/backend.sh)"; then
+            echo "::warning::plan do gateway pulado: credencial AWS inválida ou expirada"
+            exit 0
+          fi
+          if ! terraform init -input=false -backend-config="$backend" \
+            || ! terraform plan -input=false -no-color -lock=false | tee plan.txt; then
+            echo "::warning::plan do gateway falhou (credencial expirada ou plataforma fora do ar); fmt, validate e test seguem obrigatórios"
+            exit 0
+          fi
+          resumo="$(grep -E '^(Plan:|No changes\.)' plan.txt || true)"
+          echo "### terraform plan (gateway)" >> "$GITHUB_STEP_SUMMARY"
+          echo "${resumo:-sem linha Plan:}" >> "$GITHUB_STEP_SUMMARY"
+
   scripts:
     runs-on: ubuntu-latest
     steps:

@@ -399,3 +399,34 @@ run "outputs_remote_state" {
     error_message = "outputs vpc_id, vpc_cidr_block, public_subnet_ids e cluster_security_group_id para o infra-db"
   }
 }
+
+# Depois que o gateway grava /fiapx/<env>/web-url, o CORS aceita só a URL dele.
+run "cors_com_url_do_gateway" {
+  command = plan
+
+  override_data {
+    target = data.aws_ssm_parameters_by_path.borda["homolog"]
+    values = {
+      names  = ["/fiapx/homolog/jwt-issuer", "/fiapx/homolog/web-url"]
+      values = ["https://abc123.execute-api.us-east-1.amazonaws.com/api/auth", "https://abc123.execute-api.us-east-1.amazonaws.com"]
+    }
+  }
+
+  override_data {
+    target = data.aws_ssm_parameters_by_path.borda["prod"]
+    values = {
+      names  = ["/fiapx/prod/s3-bucket-videos"]
+      values = ["hck-fiapx-videos-prod-123456789012"]
+    }
+  }
+
+  assert {
+    condition     = one(aws_s3_bucket_cors_configuration.videos["homolog"].cors_rule).allowed_origins == toset(["https://abc123.execute-api.us-east-1.amazonaws.com"])
+    error_message = "com web-url no SSM, o CORS de homolog aceita só a URL do gateway"
+  }
+
+  assert {
+    condition     = one(aws_s3_bucket_cors_configuration.videos["prod"].cors_rule).allowed_origins == toset(var.web_origens["prod"])
+    error_message = "sem web-url no SSM (gateway ainda não rodou), o CORS usa web_origens"
+  }
+}
