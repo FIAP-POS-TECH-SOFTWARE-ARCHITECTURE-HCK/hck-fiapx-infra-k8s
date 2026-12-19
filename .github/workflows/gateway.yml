@@ -1,0 +1,98 @@
+name: Gateway
+
+# Disparado pelo subir-tudo.sh e pelo derrubar-tudo.sh do hck-fiapx-infra-db (contrato:
+# inputs ref, alvo e acao) ou à mão. Roda depois dos serviços: o VPC link aponta para o
+# ingress que os expõe.
+#   alvo=api       só as APIs e os SSM jwt-issuer/web-url (o auth precisa do issuer no
+#                  primeiro deploy, e o issuer depende do id da API);
+#   alvo=completo  tudo: VPC link, rotas, authorizer e throttling.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag ou commit a aplicar"
+        required: true
+        default: main
+      alvo:
+        description: "api = só a API e os SSM; completo = rotas, authorizer e VPC link também"
+        type: choice
+        options: [api, completo]
+        default: completo
+      acao:
+        description: "apply cria/atualiza; destroy derruba o gateway (antes do infra-db e do infra-k8s)"
+        type: choice
+        options: [apply, destroy]
+        default: apply
+      smoke:
+        description: "Ambientes com smoke da borda depois do alvo=completo (vazio = nenhum); só os que têm serviços no ar"
+        required: false
+        default: "homolog,prod"
+
+concurrency:
+  group: gateway-infra-k8s
+  cancel-in-progress: false
+
+jobs:
+  gateway:
+    # Só roda com a AWS habilitada na org (variável AWS_HABILITADO).
+    if: vars.AWS_HABILITADO == 'true'
+    runs-on: ubuntu-latest
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      AWS_REGION: us-east-1
+      ALVO: ${{ inputs.alvo }}
+      ACAO: ${{ inputs.acao }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.15.9"
+          terraform_wrapper: false
+
+      - name: Backend do state
+        id: backend
+        run: echo "config=$(bash scripts/backend.sh)" >> "$GITHUB_OUTPUT"
+      - name: Init
+        env:
+          BACKEND: ${{ steps.backend.outputs.config }}
+        run: terraform -chdir=gateway init -input=false -backend-config="$BACKEND"
+
+      - name: Apply só da API e dos SSM (alvo=api)
+        if: env.ACAO == 'apply' && env.ALVO == 'api'
+        run: >-
+          terraform -chdir=gateway apply -auto-approve -input=false
+          -target=aws_apigatewayv2_api.api
+          -target=aws_ssm_parameter.borda
+      - name: Apply completo (alvo=completo)
+        if: env.ACAO == 'apply' && env.ALVO == 'completo'
+        run: terraform -chdir=gateway apply -auto-approve -input=false
+
+      # O CORS do bucket de vídeos (root principal) lê /fiapx/<env>/web-url, que acabou
+      # de ser gravado: reaplica só ele, sem esperar o próximo CD da plataforma.
+      - name: CORS do bucket com a URL do gateway
+        if: env.ACAO == 'apply'
+        env:
+          BACKEND: ${{ steps.backend.outputs.config }}
+        run: |
+          terraform init -input=false -backend-config="$BACKEND"
+          terraform apply -auto-approve -input=false -target=aws_s3_bucket_cors_configuration.videos
+
+      # Pela URL pública: rotas, authorizer, limite de payload e nada interno exposto.
+      - name: Smoke da borda
+        if: env.ACAO == 'apply' && env.ALVO == 'completo' && inputs.smoke != ''
+        env:
+          SMOKE: ${{ inputs.smoke }}
+        run: |
+          falhou=0
+          for env in ${SMOKE//,/ }; do
+            bash gateway/test/smoke.sh "$env" || falhou=1
+          done
+          exit "$falhou"
+
+      - name: Destroy
+        if: env.ACAO == 'destroy'
+        run: terraform -chdir=gateway destroy -auto-approve -input=false
