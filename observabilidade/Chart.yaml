@@ -1,0 +1,4 @@
+apiVersion: v2
+name: fiapx-observabilidade
+description: PrometheusRule com os alertas do FIAP X (instalado pelo Terraform, observabilidade.tf)
+version: 0.1.0
