@@ -1,4 +1,4 @@
-# Dashboards e alertas do Grafana/Prometheus (spec 12). Os arquivos ficam em observabilidade/.
+# Dashboards e alertas do Grafana/Prometheus. Os arquivos ficam em observabilidade/.
 
 # O sidecar do kube-prometheus-stack carrega todo ConfigMap com a label grafana_dashboard="1".
 resource "kubernetes_config_map_v1" "dashboards" {

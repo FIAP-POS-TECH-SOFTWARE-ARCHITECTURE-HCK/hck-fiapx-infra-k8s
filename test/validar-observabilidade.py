@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Valida sem cluster o dashboard e os alertas da spec 12. Uso: python test/validar-observabilidade.py"""
+"""Valida sem cluster o dashboard e os alertas. Uso: python test/validar-observabilidade.py"""
 import json, re, sys
 from pathlib import Path
 
@@ -58,7 +58,7 @@ exige("FiapxTaxaFalhaAlta", ["increase(", "[10m]", "> 0.2", ">= 5", 'resultado="
 checar("[5m]" not in regras["FiapxTaxaFalhaAlta"]["expr"], "TaxaFalhaAlta: janela deve ser só 10m")
 exige("FiapxFilaParada", ['fila="processamento"', "increase(", "[5m]", "unless on (namespace)", "fiapx_processamento_em_andamento"], "2m")
 exige("FiapxProcessorSemReplica", ['namespace="prod"', "kube_deployment_status_replicas", "== 0", "> 0"], "3m")
-checar(regras["FiapxDlqComMensagens"]["labels"]["severidade"] == "critico" and regras["FiapxTaxaFalhaAlta"]["labels"]["severidade"] == "aviso", "severidades da spec")
+checar(regras["FiapxDlqComMensagens"]["labels"]["severidade"] == "critico" and regras["FiapxTaxaFalhaAlta"]["labels"]["severidade"] == "aviso", "severidades dos alertas")
 # promtool (binário ou docker), se existir
 import shutil, subprocess, tempfile, os
 cmd = None

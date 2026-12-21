@@ -1,4 +1,4 @@
-# Observabilidade (spec 12)
+# Observabilidade
 
 - `dashboards/processamento-videos.json`: dashboard "Processamento de vídeos" (9 painéis, variáveis `datasource` e `namespace`, uid `fiapx-processamento-videos`). O Terraform o publica em ConfigMap com a label `grafana_dashboard="1"` (sidecar do Grafana carrega sozinho).
 - `alertas.yaml`: `PrometheusRule` com 4 alertas. Instalado como chart Helm local (esta pasta é o chart) para não exigir o CRD no `plan`; os `{{ $labels }}` passam sem interpretação (`.Files.Get`).
