@@ -1,0 +1,2 @@
+{{- /* Despeja o alertas.yaml sem interpretar: as {{ $labels }} do Prometheus não passam pelo Helm. */ -}}
+{{ .Files.Get "alertas.yaml" }}

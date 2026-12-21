@@ -385,6 +385,24 @@ run "autoscaling" {
   }
 }
 
+run "observabilidade" {
+  command = plan
+
+  assert {
+    condition = (
+      toset(keys(kubernetes_config_map_v1.dashboards)) == toset(["processamento-videos.json"])
+      && kubernetes_config_map_v1.dashboards["processamento-videos.json"].metadata[0].labels.grafana_dashboard == "1"
+      && kubernetes_config_map_v1.dashboards["processamento-videos.json"].metadata[0].namespace == "monitoramento"
+    )
+    error_message = "dashboard precisa virar ConfigMap com label grafana_dashboard=1 no namespace monitoramento"
+  }
+
+  assert {
+    condition     = helm_release.alertas.namespace == "monitoramento" && endswith(helm_release.alertas.chart, "/observabilidade")
+    error_message = "alertas (PrometheusRule) saem do chart local observabilidade/ no namespace monitoramento"
+  }
+}
+
 run "outputs_remote_state" {
   command = apply
 

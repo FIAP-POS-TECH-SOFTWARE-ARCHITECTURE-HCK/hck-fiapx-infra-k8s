@@ -1,0 +1,64 @@
+# Alertas do FIAP X. Instalado pelo Terraform (observabilidade.tf) via chart local; o
+# Prometheus os carrega porque ruleSelectorNilUsesHelmValues=false (values/kube-prometheus-stack.yaml).
+# A fila é publicada por cada pod do video-service (mesmo valor): SEMPRE max by (fila), nunca sum.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: fiapx-alertas
+  namespace: monitoramento
+  labels:
+    app.kubernetes.io/part-of: hck-fiapx
+spec:
+  groups:
+    - name: fiapx.processamento
+      rules:
+        - alert: FiapxDlqComMensagens
+          expr: max by (namespace, fila) (fiapx_fila_mensagens{fila=~".*-dlq",tipo="visiveis"}) > 0
+          for: 1m
+          labels:
+            severidade: critico
+          annotations:
+            summary: "DLQ {{ $labels.fila }} com mensagens ({{ $labels.namespace }})"
+            description: "A fila {{ $labels.fila }} tem {{ $value }} mensagem(ns) parada(s). Inspecione e limpe conforme o runbook em observabilidade/README.md."
+
+        - alert: FiapxTaxaFalhaAlta
+          expr: |
+            (
+              sum by (namespace) (increase(fiapx_processamento_resultado_total{resultado="FALHA_PERMANENTE"}[10m]))
+              /
+              sum by (namespace) (increase(fiapx_processamento_resultado_total{resultado=~"SUCESSO|FALHA_PERMANENTE"}[10m]))
+            ) > 0.2
+            and
+            sum by (namespace) (increase(fiapx_processamento_resultado_total{resultado=~"SUCESSO|FALHA_PERMANENTE"}[10m])) >= 5
+          for: 1m
+          labels:
+            severidade: aviso
+          annotations:
+            summary: "Taxa de falha alta no processamento ({{ $labels.namespace }})"
+            description: "Mais de 20% dos vídeos falharam nos últimos 10 minutos (taxa atual: {{ $value | humanizePercentage }}), com pelo menos 5 processamentos."
+
+        - alert: FiapxFilaParada
+          expr: |
+            max by (namespace) (fiapx_fila_mensagens{fila="processamento",tipo="visiveis"}) > 0
+            unless on (namespace)
+            sum by (namespace) (increase(fiapx_processamento_resultado_total{resultado=~"SUCESSO|FALHA_PERMANENTE"}[5m])) > 0
+            unless on (namespace)
+            max by (namespace) (fiapx_processamento_em_andamento) > 0
+          for: 2m
+          labels:
+            severidade: critico
+          annotations:
+            summary: "Fila de processamento parada ({{ $labels.namespace }})"
+            description: "Há {{ $value }} mensagem(ns) visível(is) na fila de processamento e nenhum vídeo concluído nos últimos 5 minutos."
+
+        - alert: FiapxProcessorSemReplica
+          expr: |
+            max by (namespace) (fiapx_fila_mensagens{namespace="prod",fila="processamento",tipo="visiveis"}) > 0
+            and on (namespace)
+            max by (namespace) (kube_deployment_status_replicas{namespace="prod",deployment="hck-fiapx-processor"}) == 0
+          for: 3m
+          labels:
+            severidade: critico
+          annotations:
+            summary: "Processor sem réplicas em prod com fila cheia"
+            description: "O deployment hck-fiapx-processor está com 0 réplicas há 3 minutos e a fila de processamento tem {{ $value }} mensagem(ns)."
