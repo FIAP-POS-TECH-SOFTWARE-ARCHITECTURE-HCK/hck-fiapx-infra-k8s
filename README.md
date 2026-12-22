@@ -1,10 +1,14 @@
 # hck-fiapx-infra-k8s
 
+## O que é
+
 VPC, EKS, ECR, S3, SNS/SQS, API Gateway e add-ons do cluster do FIAP X (Terraform).
 
 Sobe, em qualquer conta do AWS Academy, tudo o que os serviços precisam para rodar. Nenhum id de conta fica no repositório: a conta é descoberta pela credencial (`sts`) em tempo de execução.
 
-## O que sobe
+Responsabilidade, entradas, saídas e decisões locais em [docs/arquitetura.md](docs/arquitetura.md).
+
+### O que sobe
 
 | Arquivo | Recursos |
 |---|---|
@@ -25,39 +29,7 @@ Os nomes seguem o contrato em `contratos/` do `hck-fiapx-video-service`. Os pods
 
 > **ingress-nginx:** o projeto foi aposentado em março de 2026 e não recebe mais correções. A última versão (chart 4.15.1) suporta até o Kubernetes 1.35, e é por isso que o cluster está na 1.35 (suporte padrão do EKS até março de 2027).
 
-## Ordem de subida
-
-1. `hck-fiapx-infra-k8s` (este repositório);
-2. `hck-fiapx-infra-db` (RDS, Redis, DynamoDB), que usa a VPC daqui;
-3. o gateway só com as APIs e os SSM (`alvo=api`): o auth precisa do `jwt-issuer`, que depende do id da API;
-4. os serviços, cujos CDs leem os SSM `/fiapx/<env>/...`;
-5. o gateway completo (`alvo=completo`), que liga as rotas ao ingress e termina com o smoke.
-
-Numa conta nova, `hck-fiapx-infra-db/scripts/subir-tudo.sh` faz essa sequência.
-
-## Como aplicar
-
-**Pelo CD** (`.github/workflows/cd.yml`): roda em push na `main` e por `workflow_dispatch`, só quando a variável da organização `AWS_HABILITADO` vale `true`. Antes, rode o `aws-refresh` (seção [Credenciais AWS](#credenciais-aws)).
-
-```bash
-gh workflow run cd.yml --ref develop -f ref=develop
-```
-
-O CD calcula o bucket de state pela conta, cria esse bucket se ele não existir, aplica primeiro o cluster e os nodes (`-target=aws_eks_node_group.main`, porque os providers kubernetes e helm precisam do cluster de pé) e depois o resto, e termina com `test/verificar-upload.sh homolog`.
-
-**Localmente** (AWS CLI v2, Terraform >= 1.11, credencial do Lab no perfil `default`):
-
-```bash
-bash scripts/garantir-bucket-state.sh "$(bash scripts/backend.sh)"
-terraform init -backend-config="$(bash scripts/backend.sh)"
-terraform apply -target=aws_eks_node_group.main
-terraform apply
-aws eks update-kubeconfig --region us-east-1 --name hck-fiapx-eks
-```
-
-O state fica em `s3://hck-fiapx-tfstate-<conta>/fiapx/infra-k8s.tfstate`, com lock nativo do S3 (`use_lockfile`).
-
-## Gateway
+### Gateway
 
 `gateway/` cria, por ambiente, a HTTP API `hck-fiapx-api-<env>`. A URL padrão dela (`https://<id>.execute-api.us-east-1.amazonaws.com`) é a URL pública do ambiente:
 
@@ -67,6 +39,7 @@ O state fica em `s3://hck-fiapx-tfstate-<conta>/fiapx/infra-k8s.tfstate`, com lo
 | `POST /api/auth/login`, `POST /api/auth/cadastro` | auth | pública | 5 rps / burst 10 |
 | `ANY /api/videos`, `ANY /api/videos/{proxy+}` | video | JWT authorizer | 50 rps / burst 100 |
 | `POST /api/videos` | video | JWT authorizer | 20 rps / burst 40 |
+| `GET /api/videos/docs`, `GET /api/videos/docs/{proxy+}` | video (Swagger UI, servida só em homolog) | pública | 50 rps / burst 100 |
 | `$default` | web (páginas e `/bff/*`) | pública | 50 rps / burst 100 |
 
 - Tudo passa por um VPC link até o NLB interno do ingress-nginx, com o caminho intacto (os serviços usam o prefixo `/api`).
@@ -87,56 +60,7 @@ Depois do apply, o workflow reaplica o CORS do bucket (root principal, `-target`
 
 O smoke cria um usuário `smoke+<timestamp>@fiapx.local` e o apaga no fim. Ele confere o JWKS e o issuer, 401 sem token e com token de outra chave, 200 com token, 413 acima de 10 MB, 404 em `/metrics` e `/mailpit`, a página `/videos` da web e o login do BFF. Para rodar à mão: `bash gateway/test/smoke.sh homolog`.
 
-## Custo aproximado
-
-Preços on-demand em `us-east-1`, por hora, com o Lab ligado:
-
-| Item | US$/h |
-|---|---|
-| control plane do EKS | 0,10 |
-| 2 nodes `t3.large` | 0,17 |
-| NLB interno do ingress | 0,02 |
-| IPs públicos, discos, S3, SNS, SQS e SSM em uso de teste | ~0,02 |
-| **Total com 2 nodes** | **~0,31** |
-
-Cada node a mais que o cluster-autoscaler sobe custa cerca de US$ 0,09/h (até 5 nodes, ~US$ 0,56/h). Desligar o Lab para as instâncias dos nodes; o control plane do EKS continua cobrando enquanto o cluster existir.
-
-## Como derrubar
-
-Pelo CD, depois do destroy do gateway (`gateway.yml` com `acao=destroy`) e do `hck-fiapx-infra-db` (que vive nesta VPC):
-
-```bash
-gh workflow run cd.yml -R FIAP-POS-TECH-SOFTWARE-ARCHITECTURE-HCK/hck-fiapx-infra-k8s --ref main -f ref=main -f acao=destroy
-```
-
-Ou tudo de uma vez, na ordem certa: `hck-fiapx-infra-db/scripts/derrubar-tudo.sh`. Localmente:
-
-```bash
-terraform destroy
-```
-
-Os buckets de vídeos (`force_destroy`) e os repositórios ECR (`force_delete`) são esvaziados pelo próprio destroy. Antes, remova os serviços do cluster (`kubectl delete namespace homolog prod`, ou o destroy deles), para que nada fique preso aos nodes. Se o destroy da VPC falhar por dependência, é o NLB do ingress ainda sendo apagado pelo EKS: espere um ou dois minutos e rode `terraform destroy` de novo. O bucket de state não é apagado.
-
-## Acessos
-
-**Grafana** (usuário `admin`, senha no SSM):
-
-```bash
-aws ssm get-parameter --name /fiapx/grafana-admin-password --with-decryption --query Parameter.Value --output text
-kubectl port-forward svc/kube-prometheus-stack-grafana 3005:80 -n monitoramento
-# http://localhost:3005
-```
-
-**Mailpit** (caixa de e-mail de teste de cada ambiente; sem persistência):
-
-```bash
-kubectl port-forward svc/hck-fiapx-mailpit 8025:8025 -n homolog
-# http://localhost:8025
-```
-
-Os serviços enviam para `hck-fiapx-mailpit:1025` no próprio namespace.
-
-## Autoscaling pela fila (KEDA)
+### Autoscaling pela fila (KEDA)
 
 O processor escala pela fila `hck-fiapx-processamento-<env>`, de 0 (homolog) ou 1 (prod) até 10 pods, e o cluster-autoscaler sobe nodes até `eks_max_size` quando os pods não cabem. O scaler lê a fila com a credencial do operator do KEDA (`podIdentity.provider: aws` sem `roleArn`):
 
@@ -171,11 +95,106 @@ spec:
 
 Se o operator não conseguir ler a fila sem IRSA (`AccessDenied` ou `NoCredentialProviders` em `kubectl logs -n plataforma deploy/keda-operator`), o fallback é `identityOwner: operator` na trigger (descontinuado, mas ainda aceito na 2.x) ou HPA por CPU no processor.
 
-## Testes
+### Acessos
+
+**Grafana** (usuário `admin`, senha no SSM):
+
+```bash
+aws ssm get-parameter --name /fiapx/grafana-admin-password --with-decryption --query Parameter.Value --output text
+kubectl port-forward svc/kube-prometheus-stack-grafana 3005:80 -n monitoramento
+# http://localhost:3005
+```
+
+**Mailpit** (caixa de e-mail de teste de cada ambiente; sem persistência):
+
+```bash
+kubectl port-forward svc/hck-fiapx-mailpit 8025:8025 -n homolog
+# http://localhost:8025
+```
+
+Os serviços enviam para `hck-fiapx-mailpit:1025` no próprio namespace.
+
+### Custo aproximado
+
+Preços on-demand em `us-east-1`, por hora, com o Lab ligado:
+
+| Item | US$/h |
+|---|---|
+| control plane do EKS | 0,10 |
+| 2 nodes `t3.large` | 0,17 |
+| NLB interno do ingress | 0,02 |
+| IPs públicos, discos, S3, SNS, SQS e SSM em uso de teste | ~0,02 |
+| **Total com 2 nodes** | **~0,31** |
+
+Cada node a mais que o cluster-autoscaler sobe custa cerca de US$ 0,09/h (até 5 nodes, ~US$ 0,56/h). Desligar o Lab para as instâncias dos nodes; o control plane do EKS continua cobrando enquanto o cluster existir.
+
+## Como rodar localmente
+
+Este repositório não tem processo para subir na máquina: o que dá para rodar sem AWS são os testes do Terraform (providers falsos) e dos scripts, descritos em [Testes e cobertura](#testes-e-cobertura). O `test/verificar-upload.sh` também roda contra o MiniStack (`AWS_ENDPOINT_URL=http://localhost:4566`).
+
+O sistema inteiro (os 4 serviços e a web, com MiniStack, Postgres, Redis e Mailpit no lugar da AWS) sobe com o script da web, com os repositórios clonados lado a lado:
+
+```bash
+cd ../hck-fiapx-web
+npm run e2e:ambiente            # http://localhost:3000
+npm run e2e:ambiente -- --parar
+```
+
+Para aplicar na AWS:
+
+### Como aplicar
+
+**Pelo CD** (`.github/workflows/cd.yml`): roda em push na `main` e por `workflow_dispatch`, só quando a variável da organização `AWS_HABILITADO` vale `true`. Antes, rode o `aws-refresh` (seção [Credenciais AWS](#credenciais-aws)).
+
+```bash
+gh workflow run cd.yml --ref develop -f ref=develop
+```
+
+O CD calcula o bucket de state pela conta, cria esse bucket se ele não existir, aplica primeiro o cluster e os nodes (`-target=aws_eks_node_group.main`, porque os providers kubernetes e helm precisam do cluster de pé) e depois o resto, e termina com `test/verificar-upload.sh homolog`.
+
+**Localmente** (AWS CLI v2, Terraform >= 1.11, credencial do Lab no perfil `default`):
+
+```bash
+bash scripts/garantir-bucket-state.sh "$(bash scripts/backend.sh)"
+terraform init -backend-config="$(bash scripts/backend.sh)"
+terraform apply -target=aws_eks_node_group.main
+terraform apply
+aws eks update-kubeconfig --region us-east-1 --name hck-fiapx-eks
+```
+
+O state fica em `s3://hck-fiapx-tfstate-<conta>/fiapx/infra-k8s.tfstate`, com lock nativo do S3 (`use_lockfile`).
+
+### Ordem de subida
+
+1. `hck-fiapx-infra-k8s` (este repositório);
+2. `hck-fiapx-infra-db` (RDS, Redis, DynamoDB), que usa a VPC daqui;
+3. o gateway só com as APIs e os SSM (`alvo=api`): o auth precisa do `jwt-issuer`, que depende do id da API;
+4. os serviços, cujos CDs leem os SSM `/fiapx/<env>/...`;
+5. o gateway completo (`alvo=completo`), que liga as rotas ao ingress e termina com o smoke.
+
+Numa conta nova, `hck-fiapx-infra-db/scripts/subir-tudo.sh` faz essa sequência.
+
+### Como derrubar
+
+Pelo CD, depois do destroy do gateway (`gateway.yml` com `acao=destroy`) e do `hck-fiapx-infra-db` (que vive nesta VPC):
+
+```bash
+gh workflow run cd.yml -R FIAP-POS-TECH-SOFTWARE-ARCHITECTURE-HCK/hck-fiapx-infra-k8s --ref main -f ref=main -f acao=destroy
+```
+
+Ou tudo de uma vez, na ordem certa: `hck-fiapx-infra-db/scripts/derrubar-tudo.sh`. Localmente:
+
+```bash
+terraform destroy
+```
+
+Os buckets de vídeos (`force_destroy`) e os repositórios ECR (`force_delete`) são esvaziados pelo próprio destroy. Antes, remova os serviços do cluster (`kubectl delete namespace homolog prod`, ou o destroy deles), para que nada fique preso aos nodes. Se o destroy da VPC falhar por dependência, é o NLB do ingress ainda sendo apagado pelo EKS: espere um ou dois minutos e rode `terraform destroy` de novo. O bucket de state não é apagado.
+
+## Testes e cobertura
 
 | Comando | O que confere | Precisa de |
 |---|---|---|
-| `terraform init -backend=false && terraform test` | nomes do contrato, filas, filtros, policies, SSM, add-ons e node group, com providers falsos | nada (sem AWS) |
+| `terraform init -backend=false && terraform test` | nomes dos recursos, filas, filtros, policies, SSM, add-ons e node group, com providers falsos | nada (sem AWS) |
 | `cd gateway && terraform init -backend=false && terraform test` | APIs, VPC link, rotas, authorizer (e o fallback), throttling, access log e SSM do gateway | nada (sem AWS) |
 | `bash scripts/test/*.test.sh` | `backend.sh`, guard do bucket de state, assinatura do POST pré-assinado, `aws-refresh`, values do Helm (`helm template`), manifestos de teste (`kubeconform`) e o smoke da borda contra uma borda falsa | `helm`, `kubeconform`, `node` e rede para os charts e schemas |
 | `bash gateway/test/smoke.sh homolog` | a borda pela URL pública | gateway completo e serviços no ar |
@@ -187,7 +206,29 @@ Se o operator não conseguir ler a fila sem IRSA (`AccessDenied` ou `NoCredentia
 
 No PR, o CI roda os jobs `terraform` e `gateway` (fmt, validate, test e, com `AWS_HABILITADO`, um plan best effort) e `scripts`.
 
-## Credenciais AWS
+Repositório só de Terraform e scripts shell: não passa pelo SonarQube.
+
+## CI/CD
+
+- **CI** (`.github/workflows/ci.yml`) em todo PR e push na `develop`: jobs `terraform` e `gateway` (`fmt`, `validate`, `terraform test` e, com `AWS_HABILITADO`, um `plan` best effort) e `scripts` (testes dos scripts e shellcheck).
+- **CD** (`.github/workflows/cd.yml`, push na `main` ou `workflow_dispatch`, só com `AWS_HABILITADO`): aplica ou destrói o cluster, descrito em [Como aplicar](#como-aplicar). O gateway tem o próprio workflow, `gateway.yml` (inputs `ref`, `alvo` e `acao`).
+
+## Configuração
+
+Variáveis do Terraform (todas com padrão):
+
+| Variável | Padrão | Para quê |
+|---|---|---|
+| `aws_region` | `us-east-1` | região |
+| `environments` | `["homolog", "prod"]` | ambientes com bucket, mensageria, SSM e namespace próprios |
+| `eks_instance_type` | `t3.large` | tipo dos nodes |
+| `eks_min_size`, `eks_desired_size`, `eks_max_size` | `2`, `2`, `5` | tamanho do node group |
+| `web_origens` | por ambiente | origens do CORS do bucket antes de o gateway existir |
+| `authorizer_jwt` (em `gateway/`) | `true` | authorizer JWT do API Gateway nas rotas de `/api/videos` |
+
+Nenhuma variável leva id de conta: a conta vem da credencial em tempo de execução.
+
+### Credenciais AWS
 
 O Learner Lab troca as credenciais a cada sessão. Os workflows de **todos** os repositórios da organização leem as mesmas três credenciais, que ficam como secrets **da organização**:
 
@@ -200,7 +241,7 @@ O Learner Lab troca as credenciais a cada sessão. Os workflows de **todos** os 
 
 O script `scripts/aws-refresh.ps1` (ou `scripts/aws-refresh.sh`) atualiza tudo de uma vez e funciona com o Lab de qualquer pessoa do grupo.
 
-### Pré-requisitos
+#### Pré-requisitos
 
 - `gh` autenticado com o escopo `admin:org` (uma vez só):
 
@@ -210,7 +251,7 @@ O script `scripts/aws-refresh.ps1` (ou `scripts/aws-refresh.sh`) atualiza tudo d
 
 - AWS CLI v2 e, se o cluster existir, `kubectl`.
 
-### Como rodar
+#### Como rodar
 
 1. Ligue o Lab (**Start Lab**) e abra **AWS Details → AWS CLI → Show**.
 2. Copie o bloco inteiro, a partir de `[default]`.
@@ -232,7 +273,7 @@ O script `scripts/aws-refresh.ps1` (ou `scripts/aws-refresh.sh`) atualiza tudo d
 
    Os dois também aceitam o bloco de um arquivo, `Get-Content bloco.txt -Raw | .\scripts\aws-refresh.ps1` ou `./scripts/aws-refresh.sh < bloco.txt`. Apague o arquivo depois.
 
-### O que o script faz, em ordem
+#### O que o script faz, em ordem
 
 1. Lê o bloco e extrai os três campos (aceita `\r\n` e o `Ctrl+Z` do Windows).
 2. Confere o escopo `admin:org` do `gh`.
@@ -245,7 +286,7 @@ O script `scripts/aws-refresh.ps1` (ou `scripts/aws-refresh.sh`) atualiza tudo d
 
 Nenhum valor de credencial aparece na saída.
 
-### Códigos de saída
+#### Códigos de saída
 
 | Código | Significado |
 |---|---|
@@ -256,7 +297,7 @@ Nenhum valor de credencial aparece na saída.
 | 5 | algum secret não aparece atualizado na conferência final |
 | 6 | falha ao gravar em `~/.aws`, num secret, na variável ou no kubeconfig |
 
-### Quando aparece `CONTA MUDOU`
+#### Quando aparece `CONTA MUDOU`
 
 ```text
 CONTA MUDOU: 111111111111 -> 222222222222. O ambiente nesta conta pode não existir: rode hck-fiapx-infra-db/scripts/subir-tudo.sh
@@ -264,7 +305,7 @@ CONTA MUDOU: 111111111111 -> 222222222222. O ambiente nesta conta pode não exis
 
 A variável `AWS_ACCOUNT_ID` apontava para outra conta (ou não existia), ou seja, os pipelines vão passar a rodar contra outro Lab. Cada Lab tem a própria infraestrutura. Se esta conta ainda não tem o ambiente, suba-o com `hck-fiapx-infra-db/scripts/subir-tudo.sh` antes de disparar os deploys.
 
-### Nenhum node `Ready`
+#### Nenhum node `Ready`
 
 Se o Lab foi desligado com o cluster de pé, os nodes voltam sem entrar no cluster e o script mostra `nodes Ready: 0`. Reinicie as instâncias do node group:
 
@@ -276,10 +317,17 @@ aws ec2 reboot-instances --region us-east-1 --instance-ids $(aws ec2 describe-in
 
 Depois de alguns minutos, `kubectl get nodes` deve listar os nodes como `Ready`.
 
-### Testes do script
+#### Testes do script
 
 ```bash
 bash scripts/test/aws-refresh.test.sh
 ```
 
 Roda sem rede: `aws`, `gh` e `kubectl` são substituídos por executáveis falsos e o `HOME` aponta para um diretório temporário.
+
+## Links
+
+- [Arquitetura deste repositório](docs/arquitetura.md)
+- [Visão geral da arquitetura do FIAP X](https://github.com/FIAP-POS-TECH-SOFTWARE-ARCHITECTURE-HCK/hck-fiapx-video-service/blob/main/docs/arquitetura/visao-geral.md)
+- [hck-fiapx-infra-db](https://github.com/FIAP-POS-TECH-SOFTWARE-ARCHITECTURE-HCK/hck-fiapx-infra-db) (sobe depois deste)
+- Organização: [FIAP-POS-TECH-SOFTWARE-ARCHITECTURE-HCK](https://github.com/FIAP-POS-TECH-SOFTWARE-ARCHITECTURE-HCK)

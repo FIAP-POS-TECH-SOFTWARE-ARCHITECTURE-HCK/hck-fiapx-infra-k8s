@@ -24,6 +24,8 @@ resource "aws_apigatewayv2_integration" "ingress" {
 locals {
   # Rotas de /api/videos com e sem barra; login, cadastro e POST /api/videos explícitos
   # para terem throttling próprio. $default entrega a web (páginas e /bff/*).
+  # A Swagger UI do video (/api/videos/docs) é pública: só é servida onde o serviço a liga
+  # (homolog); em prod a rota cai no serviço e não há documentação. A do auth já é pública.
   rotas = {
     auth          = { chave = "ANY /api/auth/{proxy+}", jwt = false }
     login         = { chave = "POST /api/auth/login", jwt = false }
@@ -31,6 +33,8 @@ locals {
     videos        = { chave = "ANY /api/videos", jwt = true }
     videos_proxy  = { chave = "ANY /api/videos/{proxy+}", jwt = true }
     videos_enviar = { chave = "POST /api/videos", jwt = true }
+    videos_docs   = { chave = "GET /api/videos/docs", jwt = false }
+    videos_docs_p = { chave = "GET /api/videos/docs/{proxy+}", jwt = false }
     web           = { chave = "$default", jwt = false }
   }
 
