@@ -149,9 +149,11 @@ run "rotas_authorizer_throttling" {
       "ANY /api/videos",
       "ANY /api/videos/{proxy+}",
       "POST /api/videos",
+      "GET /api/videos/docs",
+      "GET /api/videos/docs/{proxy+}",
       "$default",
     ])
-    error_message = "rotas: auth pública (com login e cadastro explícitos), videos com e sem barra, POST /api/videos e $default"
+    error_message = "rotas: auth pública (com login e cadastro explícitos), videos com e sem barra, POST /api/videos, Swagger do video público e $default"
   }
 
   assert {
@@ -169,7 +171,7 @@ run "rotas_authorizer_throttling" {
       ? (r.authorization_type == "JWT" && r.authorizer_id == aws_apigatewayv2_authorizer.jwt[split("|", k)[0]].id)
       : r.authorization_type == "NONE"
     ])
-    error_message = "só as rotas de /api/videos usam o authorizer JWT do próprio ambiente"
+    error_message = "só as rotas de /api/videos usam o authorizer JWT do próprio ambiente (o Swagger em /api/videos/docs é público)"
   }
 
   assert {
