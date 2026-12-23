@@ -239,5 +239,17 @@ else
 fi
 limpar_caso
 
+# --- 11. outra organização (HCK_ORG) ------------------------------------------
+preparar_caso
+rodar "$(bloco_valido)" GH_FAKE_CONTA_ATUAL=222222222222 AWS_FAKE_CONTA=222222222222 HCK_ORG=minha-org
+if [ "$CODIGO" -eq 0 ] && chamou "gh secret set AWS_SESSION_TOKEN --org minha-org --visibility all" \
+  && chamou "gh variable set AWS_ACCOUNT_ID --org minha-org --visibility all --body 222222222222" \
+  && ! chamou "--org FIAP-POS-TECH-SOFTWARE-ARCHITECTURE-HCK"; then
+  ok "HCK_ORG troca a organização dos secrets e da variável"
+else
+  falha "HCK_ORG troca a organização dos secrets e da variável" "código $CODIGO; saída: $SAIDA"
+fi
+limpar_caso
+
 printf '\n%d testes, %d falhas\n' "$total" "$falhas"
 [ "$falhas" -eq 0 ]

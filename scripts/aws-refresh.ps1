@@ -19,13 +19,16 @@
 
 .EXAMPLE
   Get-Content bloco.txt -Raw | .\scripts\aws-refresh.ps1
+
+.EXAMPLE
+  $env:HCK_ORG = 'minha-org'; .\scripts\aws-refresh.ps1   # outra organização do GitHub
 #>
 # Sem [CmdletBinding()]/param(): assim o script aceita o bloco pelo pipeline ($input).
 
 $ErrorActionPreference = 'Stop'
 $env:MSYS_NO_PATHCONV = '1'
 
-$Org = 'FIAP-POS-TECH-SOFTWARE-ARCHITECTURE-HCK'
+$Org = if ($env:HCK_ORG) { $env:HCK_ORG } else { 'FIAP-POS-TECH-SOFTWARE-ARCHITECTURE-HCK' }
 $Regiao = 'us-east-1'
 $Cluster = 'hck-fiapx-eks'
 $Secrets = @('AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN')
