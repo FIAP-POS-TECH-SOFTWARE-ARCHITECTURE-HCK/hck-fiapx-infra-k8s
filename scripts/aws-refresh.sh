@@ -9,13 +9,14 @@
 # Uso:
 #   ./scripts/aws-refresh.sh            # cola o bloco e termina com Ctrl+D
 #   ./scripts/aws-refresh.sh < bloco.txt
+#   HCK_ORG=minha-org ./scripts/aws-refresh.sh   # outra organização do GitHub
 #
 # Saídas: 0 ok | 2 campo ausente | 3 gh sem escopo admin:org |
 #         4 credencial inválida | 5 secrets não conferem no fim | 6 falha ao gravar
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 
-ORG="FIAP-POS-TECH-SOFTWARE-ARCHITECTURE-HCK"
+ORG="${HCK_ORG:-FIAP-POS-TECH-SOFTWARE-ARCHITECTURE-HCK}"
 REGIAO="us-east-1"
 CLUSTER="hck-fiapx-eks"
 SECRETS=(AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN)

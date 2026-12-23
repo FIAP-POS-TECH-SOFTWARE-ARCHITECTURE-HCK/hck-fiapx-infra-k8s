@@ -130,6 +130,9 @@ Cada node a mais que o cluster-autoscaler sobe custa cerca de US$ 0,09/h (até 5
 
 ## Como rodar localmente
 
+> Primeira vez no projeto? O [guia de execução](https://github.com/FIAP-POS-TECH-SOFTWARE-ARCHITECTURE-HCK/hck-fiapx-infra-db/blob/main/docs/guia-de-execucao.md) mostra o passo a passo do zero: clonar os repositórios, rodar
+> tudo localmente e subir numa conta do AWS Academy.
+
 Este repositório não tem processo para subir na máquina: o que dá para rodar sem AWS são os testes do Terraform (providers falsos) e dos scripts, descritos em [Testes e cobertura](#testes-e-cobertura). O `test/verificar-upload.sh` também roda contra o MiniStack (`AWS_ENDPOINT_URL=http://localhost:4566`).
 
 O sistema inteiro (os 4 serviços e a web, com MiniStack, Postgres, Redis e Mailpit no lugar da AWS) sobe com o script da web, com os repositórios clonados lado a lado:
